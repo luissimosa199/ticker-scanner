@@ -17,10 +17,18 @@ El backend expone endpoints para:
 - Passport para autenticación
 - TypeORM para el mapeo de entidades a la DB
 
+## Entorno de desarrollo
+
+Node.js 24.22.3 es la versión mínima requerida (`package.json` permite versiones posteriores de Node 24). Usa la versión exacta indicada en `.nvmrc`.
+
+Con nvm-windows, ejecuta `nvm install 24.22.3` y `nvm use 24.22.3`.
+
+Node.js 24.22.3 incluye npm 11.19.1; instala las dependencias bloqueadas con `npm ci`.
+
 ## Instalación
 
 ```
-$ npm install
+$ npm ci
 ```
 
 ## Ejecución
