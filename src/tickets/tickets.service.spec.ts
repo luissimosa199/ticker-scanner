@@ -129,7 +129,6 @@ describe('TicketsService', () => {
 
     const mockTicket = {
       id: 1,
-      user_email: user,
       created_at: new Date('2024-02-02T22:27:08.151Z'),
       date: new Date().toISOString(),
     };
@@ -165,15 +164,36 @@ describe('TicketsService', () => {
     expect(result).toEqual(expectedResult);
   });
 
-  it('should return one ticket for a user (findOne method)', async () => {
+  it('should return one ticket with related data and defaults for its owner', async () => {
     const user = 'luissimosaarg@gmail.com';
     const id = 'c755548e-c622-4f09-8446-80af4a4cdf54';
-    const ticket = new Ticket();
+    const ticket = Object.assign(new Ticket(), { id, user_email: user });
 
     mockRepository.findOne.mockResolvedValue(ticket);
+    mockRepository.find.mockResolvedValue([]);
 
     const result = await service.findOne(id, user);
-    expect(result).toEqual(ticket);
+
+    expect(mockRepository.findOne).toHaveBeenCalledWith({
+      where: { id, user_email: user },
+    });
+    expect(mockRepository.find).toHaveBeenCalledWith({
+      where: { ticket_id: id },
+      select: ['id', 'name', 'quantity', 'price', 'total'],
+    });
+    expect(mockRepository.find).toHaveBeenCalledWith({
+      where: { ticket_id: id },
+      select: ['id', 'desc_name', 'desc_amount'],
+    });
+    expect(result).toEqual({
+      id,
+      ticket_items: [],
+      discount: {
+        desc_items: [],
+        desc_total: 0,
+      },
+    });
+    expect(result).not.toHaveProperty('user_email');
   });
 
   it('should return a response with status 204 and message when no tickets are found', async () => {
@@ -201,7 +221,7 @@ describe('TicketsService', () => {
 
     mockRepository.find.mockRejectedValue(new Error('Mocked error'));
 
-    await expect(service.findAll(user, page, limit)).rejects.toThrowError(
+    await expect(service.findAll(user, page, limit)).rejects.toThrow(
       InternalServerErrorException,
     );
   });

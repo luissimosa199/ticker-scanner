@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import * as TurndownService from 'turndown';
+import TurndownService from 'turndown';
 import * as cheerio from 'cheerio';
 
 @Injectable()

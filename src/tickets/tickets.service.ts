@@ -138,85 +138,9 @@ export class TicketsService {
         };
       }
 
-      const ticketItemPromises = rawTicket.map(async (ticket) => {
-        const ticketItems = await this.ticketItemRepository.find({
-          where: {
-            ticket_id: ticket.id,
-          },
-          select: ['id', 'name', 'quantity', 'price', 'total'],
-        });
-
-        const ticketItemsAsNumbers = ticketItems
-          ? ticketItems.map((item) => ({
-              ...item,
-              quantity: item.quantity !== null ? Number(item.quantity) : null,
-              price:
-                item.price !== null
-                  ? parseFloat(parseFloat(`${item.price}`).toFixed(2))
-                  : null,
-              total:
-                item.total !== null
-                  ? parseFloat(parseFloat(`${item.total}`).toFixed(2))
-                  : null,
-            }))
-          : [];
-
-        return {
-          ...ticket,
-          ticket_items: ticketItemsAsNumbers,
-        };
-      });
-
-      const discountPromises = rawTicket.map(async (ticket) => {
-        const discount = await this.discountRepository.find({
-          where: {
-            ticket_id: ticket.id,
-          },
-          select: ['id', 'desc_name', 'desc_amount'],
-        });
-
-        const discountAsNumbers = discount
-          ? discount.map((item) => ({
-              ...item,
-              desc_amount: parseFloat(
-                parseFloat(`${item.desc_amount}`).toFixed(2),
-              ),
-            }))
-          : [];
-
-        return {
-          ...ticket,
-          discount: discountAsNumbers || [],
-        };
-      });
-
-      const ticketItemsAndDiscounts = await Promise.all([
-        Promise.all(ticketItemPromises),
-        Promise.all(discountPromises),
-      ]);
-
-      const tickets = ticketItemsAndDiscounts[0].map((ticket) => {
-        const correspondingDiscount = ticketItemsAndDiscounts[1].find(
-          (discount) => discount.id === ticket.id,
-        );
-
-        const finalTicket = {
-          ...ticket,
-          discount: {
-            desc_items: correspondingDiscount
-              ? correspondingDiscount.discount
-              : [],
-            desc_total: correspondingDiscount
-              ? correspondingDiscount.discount.reduce(
-                  (sum, discount) => sum + Number(discount.desc_amount),
-                  0,
-                )
-              : 0,
-          },
-        };
-
-        return finalTicket;
-      });
+      const tickets = await Promise.all(
+        rawTicket.map((ticket) => this.toTicketResponse(ticket)),
+      );
 
       return {
         tickets,
@@ -230,18 +154,13 @@ export class TicketsService {
   }
 
   async findOne(id: string, user_email: string) {
-    const ticket = await this.ticketsRepository.findOne({
-      where: {
-        id,
-        user_email,
-      },
-    });
+    const ticket = await this.findOwnedTicket(id, user_email);
 
-    return ticket;
+    return ticket ? this.toTicketResponse(ticket) : null;
   }
 
   async remove(id: string, user_email: string) {
-    const ticket = await this.findOne(id, user_email);
+    const ticket = await this.findOwnedTicket(id, user_email);
     if (!ticket) {
       throw new NotFoundException(
         `Ticket #${id} not found or doesn't belong to user`,
@@ -302,6 +221,65 @@ export class TicketsService {
       console.log(err);
       throw new Error('Failed to save discounts.'); // Throw an exception for better error handling
     }
+  }
+
+  private findOwnedTicket(id: string, user_email: string) {
+    return this.ticketsRepository.findOne({
+      where: {
+        id,
+        user_email,
+      },
+    });
+  }
+
+  private async toTicketResponse(ticket: Ticket) {
+    const [ticketItems, discountItems] = await Promise.all([
+      this.ticketItemRepository.find({
+        where: {
+          ticket_id: ticket.id,
+        },
+        select: ['id', 'name', 'quantity', 'price', 'total'],
+      }),
+      this.discountRepository.find({
+        where: {
+          ticket_id: ticket.id,
+        },
+        select: ['id', 'desc_name', 'desc_amount'],
+      }),
+    ]);
+
+    const ticketItemsAsNumbers = (ticketItems ?? []).map((item) => ({
+      ...item,
+      quantity: item.quantity !== null ? Number(item.quantity) : null,
+      price:
+        item.price !== null
+          ? parseFloat(parseFloat(String(item.price)).toFixed(2))
+          : null,
+      total:
+        item.total !== null
+          ? parseFloat(parseFloat(String(item.total)).toFixed(2))
+          : null,
+    }));
+
+    const discountItemsAsNumbers = (discountItems ?? []).map((item) => ({
+      ...item,
+      desc_amount: parseFloat(parseFloat(String(item.desc_amount)).toFixed(2)),
+    }));
+
+    const publicTicket = { ...ticket };
+    delete publicTicket.user_email;
+
+    return {
+      ...publicTicket,
+      ticket_items: ticketItemsAsNumbers,
+      discount: {
+        desc_items: discountItemsAsNumbers,
+        desc_total: discountItemsAsNumbers.reduce(
+          (sum, item) => sum + Number(item.desc_amount),
+          0,
+        ),
+      },
+    };
   }
 
   private validateTicketObject(ticketObject) {
