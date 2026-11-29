@@ -98,7 +98,7 @@ describe('FetchHtmlService', () => {
           }),
         ),
       ),
-    ).rejects.toThrowError(
+    ).rejects.toThrow(
       new BadRequestException(`Failed to fetch URL "${errorMessage}"`),
     );
 

@@ -66,6 +66,6 @@ describe('TicketParserService', () => {
   it('should throw an error for unsupported supermarket', () => {
     expect(() => {
       service.parse('UNSUPPORTED' as any, 'htmlString', 'og_ticket_url');
-    }).toThrowError('Unsupported supermarket: UNSUPPORTED');
+    }).toThrow('Unsupported supermarket: UNSUPPORTED');
   });
 });
