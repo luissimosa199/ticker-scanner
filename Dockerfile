@@ -1,5 +1,5 @@
 # Build stage
-FROM node:lts-alpine AS builder
+FROM node:24.22.3-alpine AS builder
 
 USER node
 WORKDIR /home/node
@@ -12,7 +12,7 @@ RUN npm run build && npm prune --omit=dev
 
 
 # Final run stage
-FROM node:lts-alpine
+FROM node:24.22.3-alpine
 
 ENV NODE_ENV production
 USER node
