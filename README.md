@@ -304,7 +304,7 @@ npm run build
 npm run receipts:worker
 ```
 
-El worker requiere `RECEIPT_WORKER_DATABASE_URL` con la URL de PostgreSQL de la rama y las cuatro variables de almacenamiento mencionadas arriba. Lee variables del proceso, `.env.local` y `.env`. Usa `http://127.0.0.1:8765` como origen de inferencia. Podés cambiar el puerto con `RECEIPT_INFERENCE_URL`, que debe apuntar a loopback.
+El worker requiere `RECEIPT_WORKER_DATABASE_URL` con la URL de PostgreSQL de la rama y las cuatro variables de almacenamiento mencionadas arriba. Configura `RECEIPT_INFERENCE_API_KEY` con el mismo valor que `INFERENCE_API_KEY` en local-inference. El worker conserva la carga en la cola si el servidor rechaza la clave. Lee variables del proceso, `.env.local` y `.env`. Usa `http://127.0.0.1:8765` como origen de inferencia. Podés cambiar el puerto con `RECEIPT_INFERENCE_URL`, que debe apuntar a loopback.
 
 El worker descarga cada foto del bucket privado, llama a `POST /v1/receipts/extract` y guarda `tickets`, `items` y `adjustments` en `receipt_uploads.parse_result`. Los importes decimales conservan su representación como texto. El estado `saved` indica que el JSON quedó persistido en la carga privada. Las tablas de la demo siguen sirviendo los tickets existentes.
 
