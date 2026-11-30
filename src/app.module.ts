@@ -13,10 +13,13 @@ import { FetchHtmlService } from './fetch-html/fetch-html.service';
 import { StatsModule } from './stats/stats.module';
 import { HtmlToMarkdownModule } from './html-to-markdown/html-to-markdown.module';
 
+import { ReceiptUploadsModule } from './receipt-uploads/receipt-uploads.module';
+
 @Module({
   imports: [
     TicketsModule,
-    ConfigModule.forRoot(),
+    ConfigModule.forRoot({ envFilePath: ['.env.local', '.env'] }),
+    ReceiptUploadsModule,
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({

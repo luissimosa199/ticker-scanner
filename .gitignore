@@ -38,3 +38,10 @@ lerna-debug.log*
 .env
 ormconfig.json
 ticker-scanner/bruno.json
+
+.env.local
+.neon
+
+/neon.js
+/neon.js.map
+/neon.d.ts
