@@ -282,3 +282,30 @@ Requiere JWT token en Authorization header.
 Pull requests son bienvenidos. Para cambios mayores abrir un issue primero para discutir qué modificaciones realizar.
 
 Por consultas o issues contactar a simosa37@gmail.com
+
+
+## Carga de fotos de tickets
+
+La ruta `/scan` de Next envía la foto directamente a `POST /receipt-uploads` con el campo multipart `photo`. La API requiere un token privado en `Authorization: Bearer` y un UUID v4 en `Idempotency-Key`. Reutilizá el mismo ID para reintentar la misma foto. Los formatos admitidos son JPEG, PNG y WebP, con un máximo de 8 MiB.
+
+Para habilitar la carga, configurá `RECEIPT_UPLOAD_KEY` con un secreto aleatorio de al menos 32 bytes en la API y aplicá `migrations/receipt_uploads.sql` a la base de datos de la aplicación. La API lee `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` de la configuración de Neon. El bucket privado predeterminado es `uploads`, configurable con `RECEIPT_BUCKET`. El frontend usa su URL existente `NEXT_PUBLIC_TICKER_APP_URL`.
+
+`GET /receipt-uploads/:id` requiere la misma autorización y devuelve el estado de la carga. La cola pasa por `awaiting_parser`, `processing` y `saved` o `failed`.
+
+### Worker local de inferencia
+
+Aplicá `migrations/receipt_uploads.sql` si la tabla todavía no existe y luego aplicá `migrations/receipt_inference.sql`. Para desarrollo, usá la base y el bucket de staging de la misma rama de Neon.
+
+Iniciá [local-inference](https://github.com/luissimosa199/local-inference) y ejecutá el worker de este repositorio en la misma máquina.
+
+```sh
+npm ci
+npm run build
+npm run receipts:worker
+```
+
+El worker requiere `RECEIPT_WORKER_DATABASE_URL` con la URL de PostgreSQL de la rama y las cuatro variables de almacenamiento mencionadas arriba. Configura `RECEIPT_INFERENCE_API_KEY` con el mismo valor que `INFERENCE_API_KEY` en local-inference. El worker conserva la carga en la cola si el servidor rechaza la clave. Lee variables del proceso, `.env.local` y `.env`. Usa `http://127.0.0.1:8765` como origen de inferencia. Podés cambiar el puerto con `RECEIPT_INFERENCE_URL`, que debe apuntar a loopback.
+
+El worker descarga cada foto del bucket privado, llama a `POST /v1/receipts/extract` y guarda `tickets`, `items` y `adjustments` en `receipt_uploads.parse_result`. Los importes decimales conservan su representación como texto. El estado `saved` indica que el JSON quedó persistido en la carga privada. Las tablas de la demo siguen sirviendo los tickets existentes.
+
+El worker reintenta fallas temporales con espera progresiva. Una reserva con vencimiento permite que otro proceso recupere una carga si el worker se interrumpe. La API alojada solo recibe fotos y consulta el estado. El worker local toma los trabajos pendientes desde PostgreSQL.
