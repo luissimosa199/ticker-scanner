@@ -3,6 +3,25 @@ import type { DataSource } from 'typeorm';
 import { ReceiptUploadsService } from './receipt-uploads.service';
 
 describe('ReceiptUploadsService', () => {
+  it("does not reuse another user's upload id", async () => {
+    const query = jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    const service = new ReceiptUploadsService({
+      query,
+    } as unknown as DataSource);
+    await expect(
+      service.upload(
+        '11111111-1111-4111-8111-111111111111',
+        Buffer.from([0xff, 0xd8, 0xff]),
+        'other@example.com',
+      ),
+    ).resolves.toBeNull();
+    expect(query.mock.calls[1][0]).toContain('user_email = $2');
+    expect(query.mock.calls[1][1]).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+      'other@example.com',
+    ]);
+  });
+
   it('returns parse_result, parse_error, and ticket_id from status', async () => {
     const row = {
       id: '11111111-1111-4111-8111-111111111111',
@@ -35,8 +54,12 @@ describe('ReceiptUploadsService', () => {
     } as unknown as DataSource;
 
     const service = new ReceiptUploadsService(database);
-    const result = await service.status(row.id);
+    const result = await service.status(row.id, 'demo@example.com');
     expect(result).toEqual(row);
+    expect(database.query).toHaveBeenCalledWith(
+      expect.stringContaining('user_email = $2'),
+      [row.id, 'demo@example.com'],
+    );
   });
 
   it('saves a parsed receipt into tickets, ticket_items, and discounts and links ticket_id', async () => {
@@ -93,6 +116,12 @@ describe('ReceiptUploadsService', () => {
     expect(saved.ticket_id).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
+
+    expect(queries[0].sql).toContain('user_email = $2');
+    expect(queries[0].params).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+      'demo@example.com',
+    ]);
 
     const ticketInsert = queries.find((q) =>
       q.sql.includes('INSERT INTO tickets'),

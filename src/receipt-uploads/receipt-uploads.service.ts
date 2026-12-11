@@ -54,16 +54,20 @@ function toNumber(value: string | null | undefined, fallback = 0): number {
 export class ReceiptUploadsService {
   constructor(@InjectDataSource() private readonly database: DataSource) {}
 
-  async upload(id: string, body: Buffer): Promise<ReceiptStatus | null> {
+  async upload(
+    id: string,
+    body: Buffer,
+    userEmail: string,
+  ): Promise<ReceiptStatus | null> {
     const { extension, contentType } = imageType(body);
     const checksum = createHash('sha256').update(body).digest('hex');
     const objectKey = 'receipts/' + id + '.' + extension;
     const bucket = process.env.RECEIPT_BUCKET || 'uploads';
 
     await this.database.query(
-      `INSERT INTO receipt_uploads (id, bucket, object_key, content_type, checksum)
-        VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
-      [id, bucket, objectKey, contentType, checksum],
+      `INSERT INTO receipt_uploads (id, bucket, object_key, content_type, checksum, user_email)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
+      [id, bucket, objectKey, contentType, checksum, userEmail],
     );
     const [job] = await this.database.query<
       (ReceiptStatus & {
@@ -73,10 +77,10 @@ export class ReceiptUploadsService {
       })[]
     >(
       `SELECT id, status, parse_result, parse_error, ticket_id, checksum, bucket, object_key
-       FROM receipt_uploads WHERE id = $1`,
-      [id],
+       FROM receipt_uploads WHERE id = $1 AND user_email = $2`,
+      [id, userEmail],
     );
-    if (job.checksum !== checksum) {
+    if (!job || job.checksum !== checksum) {
       return null;
     }
     if (job.status !== 'uploading') {
@@ -114,14 +118,14 @@ export class ReceiptUploadsService {
         WHERE id = $1 AND status = 'uploading'`,
       [id],
     );
-    return this.status(id);
+    return this.status(id, userEmail);
   }
 
-  async status(id: string): Promise<ReceiptStatus | null> {
+  async status(id: string, userEmail: string): Promise<ReceiptStatus | null> {
     const [job] = await this.database.query<ReceiptStatus[]>(
       `SELECT id, status, parse_result, parse_error, ticket_id
-       FROM receipt_uploads WHERE id = $1`,
-      [id],
+       FROM receipt_uploads WHERE id = $1 AND user_email = $2`,
+      [id, userEmail],
     );
     if (!job) return null;
     return {
@@ -140,8 +144,8 @@ export class ReceiptUploadsService {
     return this.database.transaction(async (manager) => {
       const [job] = await manager.query<ReceiptStatus[]>(
         `SELECT id, status, parse_result, parse_error, ticket_id
-         FROM receipt_uploads WHERE id = $1 FOR UPDATE`,
-        [id],
+         FROM receipt_uploads WHERE id = $1 AND user_email = $2 FOR UPDATE`,
+        [id, userEmail],
       );
       if (!job) {
         throw new NotFoundException('Receipt upload not found.');
