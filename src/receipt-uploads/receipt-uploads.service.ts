@@ -1,17 +1,31 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { SupermarketUtils } from 'src/utilities/supermarket.util';
 import { DataSource } from 'typeorm';
+import type { Receipt } from './receipt-normalization';
 import { createReceiptStorage } from './receipt-storage';
 
-type ReceiptStatus = {
+export type ReceiptStatus = {
   id: string;
   status: string;
+  parse_result: Receipt | null;
+  parse_error: string | null;
+  ticket_id: string | null;
+};
+
+export type SaveReceiptResult = {
+  id: string;
+  status: string;
+  ticket_id: string;
+  already_saved: boolean;
 };
 
 function imageType(body: Buffer) {
@@ -28,6 +42,12 @@ function imageType(body: Buffer) {
     return { extension: 'webp', contentType: 'image/webp' };
   }
   throw new BadRequestException('Use a JPEG, PNG, or WebP photo.');
+}
+
+function toNumber(value: string | null | undefined, fallback = 0): number {
+  if (value === null || value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 @Injectable()
@@ -52,14 +72,21 @@ export class ReceiptUploadsService {
         object_key: string;
       })[]
     >(
-      'SELECT id, status, checksum, bucket, object_key FROM receipt_uploads WHERE id = $1',
+      `SELECT id, status, parse_result, parse_error, ticket_id, checksum, bucket, object_key
+       FROM receipt_uploads WHERE id = $1`,
       [id],
     );
     if (job.checksum !== checksum) {
       return null;
     }
     if (job.status !== 'uploading') {
-      return { id: job.id, status: job.status };
+      return {
+        id: job.id,
+        status: job.status,
+        parse_result: job.parse_result ?? null,
+        parse_error: job.parse_error ?? null,
+        ticket_id: job.ticket_id ?? null,
+      };
     }
 
     try {
@@ -92,9 +119,122 @@ export class ReceiptUploadsService {
 
   async status(id: string): Promise<ReceiptStatus | null> {
     const [job] = await this.database.query<ReceiptStatus[]>(
-      'SELECT id, status FROM receipt_uploads WHERE id = $1',
+      `SELECT id, status, parse_result, parse_error, ticket_id
+       FROM receipt_uploads WHERE id = $1`,
       [id],
     );
-    return job ?? null;
+    if (!job) return null;
+    return {
+      id: job.id,
+      status: job.status,
+      parse_result: job.parse_result ?? null,
+      parse_error: job.parse_error ?? null,
+      ticket_id: job.ticket_id ?? null,
+    };
+  }
+
+  async saveToTickets(
+    id: string,
+    userEmail: string,
+  ): Promise<SaveReceiptResult> {
+    return this.database.transaction(async (manager) => {
+      const [job] = await manager.query<ReceiptStatus[]>(
+        `SELECT id, status, parse_result, parse_error, ticket_id
+         FROM receipt_uploads WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      if (!job) {
+        throw new NotFoundException('Receipt upload not found.');
+      }
+      if (job.ticket_id) {
+        return {
+          id: job.id,
+          status: job.status,
+          ticket_id: job.ticket_id,
+          already_saved: true,
+        };
+      }
+      if (job.status !== 'saved' || !job.parse_result?.tickets?.[0]) {
+        throw new ConflictException(
+          'Receipt upload is not parsed and ready to save.',
+        );
+      }
+
+      const header = job.parse_result.tickets[0];
+      const rawSupermarket = (header.supermarket ?? '').trim();
+      const matchedSupermarket = rawSupermarket
+        ? SupermarketUtils.getSupermarketFromName(rawSupermarket)
+        : undefined;
+      const supermarket = matchedSupermarket ?? (rawSupermarket || 'OTRO');
+      const logoLink = matchedSupermarket
+        ? SupermarketUtils.getLogo(matchedSupermarket) ?? ''
+        : '';
+
+      const items = job.parse_result.items ?? [];
+      const adjustments = job.parse_result.adjustments ?? [];
+      const computedSum =
+        items.reduce((sum, item) => sum + toNumber(item.total), 0) +
+        adjustments.reduce((sum, adj) => sum + toNumber(adj.total), 0);
+      const totalAmount = toNumber(header.total_amount, computedSum);
+      const purchaseDate = header.date?.trim() || new Date().toISOString();
+      const ticketId = randomUUID();
+      const now = new Date();
+
+      await manager.query(
+        `INSERT INTO tickets
+          (id, logo_link, total_amount, address, date, payment_method, og_ticket_url, supermarket, user_email, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          ticketId,
+          logoLink,
+          totalAmount,
+          (header.address ?? '').trim(),
+          purchaseDate,
+          (header.payment_method ?? '').trim(),
+          `receipt-upload:${job.id}`,
+          supermarket,
+          userEmail,
+          now,
+          now,
+        ],
+      );
+
+      for (const item of items) {
+        const quantity = toNumber(item.quantity, 1);
+        const total = toNumber(item.total, 0);
+        const price =
+          item.price !== null && item.price !== undefined
+            ? toNumber(item.price, 0)
+            : quantity > 0
+            ? Number((total / quantity).toFixed(2))
+            : total;
+        await manager.query(
+          `INSERT INTO ticket_items (name, quantity, price, total, ticket_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [(item.name ?? 'Producto').trim(), quantity, price, total, ticketId],
+        );
+      }
+
+      for (const adjustment of adjustments) {
+        const descAmount = Math.abs(toNumber(adjustment.total, 0));
+        await manager.query(
+          `INSERT INTO discounts (desc_name, desc_amount, ticket_id)
+           VALUES ($1, $2, $3)`,
+          [(adjustment.name ?? 'Descuento').trim(), descAmount, ticketId],
+        );
+      }
+
+      await manager.query(
+        `UPDATE receipt_uploads SET ticket_id = $2, updated_at = now() WHERE id = $1`,
+        [job.id, ticketId],
+      );
+
+      return {
+        id: job.id,
+        status: job.status,
+        ticket_id: ticketId,
+        already_saved: false,
+      };
+    });
   }
 }

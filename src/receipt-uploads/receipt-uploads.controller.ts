@@ -84,4 +84,16 @@ export class ReceiptUploadsController {
     }
     return job;
   }
+
+  @Post(':id/save')
+  async save(@Param('id') id: string) {
+    if (!receiptId.test(id)) {
+      throw new NotFoundException('Receipt upload not found.');
+    }
+    const email = process.env.DEMO_USER_EMAIL;
+    if (!email) {
+      throw new ServiceUnavailableException('DEMO_USER_EMAIL is not set.');
+    }
+    return this.receipts.saveToTickets(id.toLowerCase(), email);
+  }
 }

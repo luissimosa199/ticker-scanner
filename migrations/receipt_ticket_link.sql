@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE receipt_uploads
+  ADD COLUMN IF NOT EXISTS ticket_id uuid REFERENCES tickets(id) ON DELETE SET NULL;
+
+COMMIT;
