@@ -292,11 +292,21 @@ Para habilitar la carga, configurá `RECEIPT_UPLOAD_KEY` con un secreto aleatori
 
 `GET /receipt-uploads/:id` requiere la misma autorización y devuelve el estado de la carga. La cola pasa por `awaiting_parser`, `processing` y `saved` o `failed`.
 
-### Worker local de inferencia
+### Worker de inferencia (local o cloud OpenAI-compatible)
 
 Aplicá `migrations/receipt_uploads.sql` si la tabla todavía no existe y luego aplicá `migrations/receipt_inference.sql`. Para desarrollo, usá la base y el bucket de staging de la misma rama de Neon.
 
-Iniciá [local-inference](https://github.com/luissimosa199/local-inference) y ejecutá el worker de este repositorio en la misma máquina.
+El pipeline de extracción de tickets (`document-image`, `receipt-normalization` y `receipt-extractor`) vive en `src/receipt-uploads/` y habla contra cualquier proveedor compatible con **OpenAI Chat Completions** (`POST /v1/chat/completions`) mediante `OpenAICompatibleProvider`:
+
+- **Local (`local-inference` + Ollama):**
+  - `RECEIPT_INFERENCE_BASE_URL=http://127.0.0.1:8765/v1` (default)
+  - `RECEIPT_INFERENCE_API_KEY=<misma clave que INFERENCE_API_KEY en local-inference>`
+  - `RECEIPT_INFERENCE_OCR_MODEL=qwen-vision`
+- **Vercel AI Gateway / Neon AI Gateway / OpenRouter:**
+  - `RECEIPT_INFERENCE_BASE_URL=https://ai-gateway.vercel.sh/v1` (o `https://openrouter.ai/api/v1` o la URL HTTPS de tu Neon AI Gateway)
+  - `RECEIPT_INFERENCE_API_KEY=<tu API key>`
+  - `RECEIPT_INFERENCE_OCR_MODEL=<modelo vision>` y opcionalmente `RECEIPT_INFERENCE_STRUCTURING_MODEL=<modelo JSON>`
+  - Opcional: `RECEIPT_INFERENCE_MODE=two-pass` (default) o `single-pass`, `RECEIPT_INFERENCE_TIMEOUT_MS`.
 
 ```sh
 npm ci
@@ -304,8 +314,13 @@ npm run build
 npm run receipts:worker
 ```
 
-El worker requiere `RECEIPT_WORKER_DATABASE_URL` con la URL de PostgreSQL de la rama y las cuatro variables de almacenamiento mencionadas arriba. Configura `RECEIPT_INFERENCE_API_KEY` con el mismo valor que `INFERENCE_API_KEY` en local-inference. El worker conserva la carga en la cola si el servidor rechaza la clave. Lee variables del proceso, `.env.local` y `.env`. Usa `http://127.0.0.1:8765` como origen de inferencia. Podés cambiar el puerto con `RECEIPT_INFERENCE_URL`, que debe apuntar a loopback.
+El worker requiere `RECEIPT_WORKER_DATABASE_URL` con la URL de PostgreSQL de la rama y las cuatro variables de almacenamiento S3/Neon. Descarga cada foto del bucket privado, prepara la imagen, ejecuta la extracción contra el proveedor configurado y guarda `tickets`, `items` y `adjustments` en `receipt_uploads.parse_result`. El estado `saved` indica que el JSON quedó persistido en la carga privada.
 
-El worker descarga cada foto del bucket privado, llama a `POST /v1/receipts/extract` y guarda `tickets`, `items` y `adjustments` en `receipt_uploads.parse_result`. Los importes decimales conservan su representación como texto. El estado `saved` indica que el JSON quedó persistido en la carga privada. Las tablas de la demo siguen sirviendo los tickets existentes.
+### Benchmark de fotos y modelos
 
-El worker reintenta fallas temporales con espera progresiva. Una reserva con vencimiento permite que otro proceso recupere una carga si el worker se interrumpe. La API alojada solo recibe fotos y consulta el estado. El worker local toma los trabajos pendientes desde PostgreSQL.
+```sh
+npm run build
+npm run receipts:benchmark -- ../samples --output results/receipt-report.html
+```
+
+Podés pasar `--base-url`, `--ocr-model`, `--structuring-model` y `--mode two-pass|single-pass` para comparar precisión, reconciliación de importes, latencia y consumo de tokens entre Ollama local y proveedores cloud sobre las mismas muestras.

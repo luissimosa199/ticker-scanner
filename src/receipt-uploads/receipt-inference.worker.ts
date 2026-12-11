@@ -3,23 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DataSource } from 'typeorm';
+import {
+  createInferenceProviderFromEnv,
+  InferenceAuthorizationError,
+  InferenceBusyError,
+  InferenceTerminalError,
+  type InferenceRuntimeConfig,
+} from './inference-provider';
+import { extractReceipt } from './receipt-extractor';
 import { createReceiptStorage } from './receipt-storage';
-
-class InferenceAuthorizationError extends Error {
-  constructor() {
-    super(
-      'Set RECEIPT_INFERENCE_API_KEY to the key configured in local-inference.',
-    );
-  }
-}
 
 const maxAttempts = 8;
 const maxUpload = 8 * 1024 * 1024;
-const schema = {
-  tickets: ['supermarket', 'address', 'date', 'payment_method', 'total_amount'],
-  items: ['name', 'quantity', 'price', 'total'],
-  adjustments: ['name', 'total'],
-};
 
 type Job = {
   id: string;
@@ -28,40 +23,6 @@ type Job = {
   content_type: string;
   parse_attempts: number;
 };
-
-function validateResult(result: unknown) {
-  if (!result || typeof result !== 'object') {
-    throw new Error('Inference response is not an object.');
-  }
-  const groups = result as Record<string, unknown>;
-  return Object.fromEntries(
-    Object.entries(schema).map(([name, keys]) => {
-      const rows = groups[name];
-      if (!Array.isArray(rows) || (name === 'tickets' && rows.length !== 1)) {
-        throw new Error('Inference response has invalid receipt arrays.');
-      }
-      return [
-        name,
-        rows.map((row: unknown) => {
-          if (!row || typeof row !== 'object') {
-            throw new Error('Inference response has an invalid receipt row.');
-          }
-          return Object.fromEntries(
-            keys.map((key) => {
-              const value = (row as Record<string, unknown>)[key];
-              if (value !== null && typeof value !== 'string') {
-                throw new Error(
-                  'Inference response has an invalid receipt field.',
-                );
-              }
-              return [key, value];
-            }),
-          );
-        }),
-      ];
-    }),
-  );
-}
 
 async function claim(database: DataSource, token: string) {
   await database.query(
@@ -95,12 +56,10 @@ async function claim(database: DataSource, token: string) {
   return job;
 }
 
-async function extract(
+async function downloadReceipt(
   job: Job,
   storage: ReturnType<typeof createReceiptStorage>,
-  endpoint: URL,
-  apiKey: string,
-) {
+): Promise<Buffer> {
   const object = await storage.send(
     new GetObjectCommand({ Bucket: job.bucket, Key: job.object_key }),
     { abortSignal: AbortSignal.timeout(60_000) },
@@ -113,51 +72,42 @@ async function extract(
   const stream = object.Body.transformToWebStream();
   for await (const chunk of stream) {
     length += chunk.byteLength;
-    if (length > maxUpload)
-      throw new Error('The stored receipt exceeds 8 MiB.');
+    if (length > maxUpload) {
+      throw new InferenceTerminalError(
+        413,
+        'The stored receipt exceeds 8 MiB.',
+      );
+    }
     chunks.push(Buffer.from(chunk));
   }
-  if (!length) throw new Error('The stored receipt is empty.');
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': job.content_type,
-      Authorization: 'Bearer ' + apiKey,
-    },
-    body: new Uint8Array(Buffer.concat(chunks, length)),
-    redirect: 'error',
-    signal: AbortSignal.timeout(3_700_000),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 401 || response.status === 403) {
-      throw new InferenceAuthorizationError();
-    }
-    const error = new Error(`Inference returned HTTP ${response.status}.`);
-    if ([400, 413, 415, 422].includes(response.status)) {
-      return { error: error.message, terminal: true } as const;
-    }
-    throw error;
+  if (!length) {
+    throw new InferenceTerminalError(400, 'The stored receipt is empty.');
   }
-  return { result: validateResult(await response.json()) } as const;
+  return Buffer.concat(chunks, length);
 }
 
 async function processOne(
   database: DataSource,
   storage: ReturnType<typeof createReceiptStorage>,
-  endpoint: URL,
-  apiKey: string,
+  inference: InferenceRuntimeConfig,
 ) {
   const token = randomUUID();
   const job = await claim(database, token);
   if (!job) return false;
 
   let outcome:
-    | Awaited<ReturnType<typeof extract>>
-    | { error: string; terminal: boolean };
+    | { result: unknown }
+    | { error: string; terminal: boolean; retryAfterSec?: number };
   try {
-    outcome = await extract(job, storage, endpoint, apiKey);
+    const body = await downloadReceipt(job, storage);
+    const extracted = await extractReceipt(inference.provider, {
+      mediaType: job.content_type,
+      body,
+      ocrModel: inference.ocrModel,
+      structuringModel: inference.structuringModel,
+      mode: inference.mode,
+    });
+    outcome = { result: extracted.receipt };
   } catch (error) {
     if (error instanceof InferenceAuthorizationError) {
       await database.query(
@@ -169,10 +119,27 @@ async function processOne(
       );
       throw error;
     }
-    outcome = {
-      error: 'Receipt processing could not complete.',
-      terminal: false,
-    };
+    if (error instanceof InferenceBusyError) {
+      const retryAfterSec = Math.max(1, Math.ceil(error.retryAfterMs / 1000));
+      await database.query(
+        `UPDATE receipt_uploads
+         SET status = 'awaiting_parser', parse_attempts = parse_attempts - 1,
+           lease_token = NULL, lease_expires_at = NULL,
+           parse_available_at = now() + make_interval(secs => $3), updated_at = now()
+         WHERE id = $1 AND lease_token = $2 AND status = 'processing'`,
+        [job.id, token, retryAfterSec],
+      );
+      await delay(error.retryAfterMs);
+      return true;
+    }
+    if (error instanceof InferenceTerminalError) {
+      outcome = { error: error.message, terminal: true };
+    } else {
+      outcome = {
+        error: 'Receipt processing could not complete.',
+        terminal: false,
+      };
+    }
   }
 
   if ('result' in outcome) {
@@ -197,7 +164,8 @@ async function processOne(
       token,
       failed ? 'failed' : 'awaiting_parser',
       outcome.error,
-      Math.min(15 * 2 ** (job.parse_attempts - 1), 300),
+      outcome.retryAfterSec ??
+        Math.min(15 * 2 ** (job.parse_attempts - 1), 300),
     ],
   );
   return true;
@@ -208,28 +176,10 @@ async function main() {
     if (existsSync(path)) process.loadEnvFile(path);
   }
 
-  const apiKey = process.env.RECEIPT_INFERENCE_API_KEY;
-  if (!apiKey || !/^[A-Za-z0-9_-]{32,}$/.test(apiKey)) {
-    throw new InferenceAuthorizationError();
-  }
+  const inference = createInferenceProviderFromEnv();
   const connection = process.env.RECEIPT_WORKER_DATABASE_URL;
   if (!connection) throw new Error('Set RECEIPT_WORKER_DATABASE_URL.');
-  const origin = new URL(
-    process.env.RECEIPT_INFERENCE_URL || 'http://127.0.0.1:8765',
-  );
-  if (
-    !['http:', 'https:'].includes(origin.protocol) ||
-    !['127.0.0.1', 'localhost'].includes(origin.hostname) ||
-    origin.username ||
-    origin.password ||
-    origin.pathname !== '/' ||
-    origin.search ||
-    origin.hash
-  ) {
-    throw new Error('Set RECEIPT_INFERENCE_URL to a loopback HTTP origin.');
-  }
 
-  const endpoint = new URL('/v1/receipts/extract', origin);
   const storage = createReceiptStorage();
   const database = new DataSource({ type: 'postgres', url: connection });
   await database.initialize();
@@ -240,10 +190,12 @@ async function main() {
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    console.info('Receipt inference worker ready.');
+    console.info(
+      `Receipt inference worker ready (provider=${inference.provider.name}, mode=${inference.mode}, ocr=${inference.ocrModel}, structuring=${inference.structuringModel}).`,
+    );
     while (!stopping) {
       try {
-        const processed = await processOne(database, storage, endpoint, apiKey);
+        const processed = await processOne(database, storage, inference);
         if (!processed) await delay(5000);
       } catch (error) {
         if (error instanceof InferenceAuthorizationError) throw error;
@@ -254,6 +206,7 @@ async function main() {
       }
     }
   } finally {
+    await inference.provider.close();
     storage.destroy();
     await database.destroy();
   }
@@ -263,6 +216,7 @@ void main().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : '';
   if (
     message.startsWith('Set RECEIPT_') ||
+    message.startsWith('RECEIPT_INFERENCE_') ||
     message === 'Receipt object storage is not configured.'
   ) {
     console.error(message);
