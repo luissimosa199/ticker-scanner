@@ -1,12 +1,9 @@
 import { Module } from '@nestjs/common';
-import {
-  ReceiptUploadGuard,
-  ReceiptUploadsController,
-} from './receipt-uploads.controller';
+import { ReceiptUploadsController } from './receipt-uploads.controller';
 import { ReceiptUploadsService } from './receipt-uploads.service';
 
 @Module({
   controllers: [ReceiptUploadsController],
-  providers: [ReceiptUploadGuard, ReceiptUploadsService],
+  providers: [ReceiptUploadsService],
 })
 export class ReceiptUploadsModule {}
