@@ -286,11 +286,11 @@ Por consultas o issues contactar a simosa37@gmail.com
 
 ## Carga de fotos de tickets
 
-La ruta `/scan` de Next envía la foto directamente a `POST /receipt-uploads` con el campo multipart `photo`. La API requiere un token privado en `Authorization: Bearer` y un UUID v4 en `Idempotency-Key`. Reutilizá el mismo ID para reintentar la misma foto. Los formatos admitidos son JPEG, PNG y WebP, con un máximo de 8 MiB.
+En `/scan`, el navegador prepara una imagen JPEG, PNG o WebP de hasta 4 MiB y la envía como campo multipart `photo` a `POST /api/receipt-uploads`. Next lee la cookie HttpOnly `token` y reenvía la foto a `POST /receipt-uploads` con el JWT del usuario en `Authorization: Bearer`. La API admite hasta 8 MiB. Usá un UUID v4 en `Idempotency-Key` y reutilizalo para reintentar la misma foto con la misma cuenta.
 
-Para habilitar la carga, configurá `RECEIPT_UPLOAD_KEY` con un secreto aleatorio de al menos 32 bytes en la API y aplicá `migrations/receipt_uploads.sql` a la base de datos de la aplicación. La API lee `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` de la configuración de Neon. El bucket privado predeterminado es `uploads`, configurable con `RECEIPT_BUCKET`. El frontend usa su URL existente `NEXT_PUBLIC_TICKER_APP_URL`.
+Aplicá en orden las migraciones `receipt_uploads.sql`, `receipt_inference.sql`, `receipt_ticket_link.sql` y `receipt_user_email.sql` del directorio `migrations/`. Las cargas anteriores sin propietario quedan inaccesibles desde la aplicación. La API lee `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` de la configuración de Neon. El bucket privado predeterminado es `uploads`, configurable con `RECEIPT_BUCKET`. El frontend usa su URL existente `NEXT_PUBLIC_TICKER_APP_URL`.
 
-`GET /receipt-uploads/:id` requiere la misma autorización y devuelve el estado de la carga. La cola pasa por `awaiting_parser`, `processing` y `saved` o `failed`.
+`GET /receipt-uploads/:id` devuelve el estado de la carga y `POST /receipt-uploads/:id/save` guarda el ticket procesado. Ambas rutas requieren el JWT del propietario. La cola pasa por `awaiting_parser`, `processing` y `saved` o `failed`.
 
 ### Worker de inferencia (local o cloud OpenAI-compatible)
 
