@@ -1,3 +1,34 @@
+# Linewise (Ticket Scanner) - Core API & Worker Engine
+
+> **Chat-to-Webhook & ERP Document Router** — turn WhatsApp snaps, forwarded emails, and PDFs into math-verified line items in seconds.
+
+This repository is evolving from *Ticket Scanner* (a Cencosud supermarket invoice parser) into **Linewise**, a schema-strict document router. Full vision, architecture and roadmap: [docs/PRODUCT-BRIEF.md](docs/PRODUCT-BRIEF.md). The web app, playground and docs live in `tickerscanner-page`.
+
+## Status
+
+| | Today | Target |
+|---|---|---|
+| Input | Supermarket (Jumbo/Disco/Easy) invoice HTML posted by the client | WhatsApp, email, `POST /v1/extract`, ZIP/PDF batches; photos & PDFs |
+| Extraction | OpenAI parse into a fixed `Ticket` shape | Per-tenant strict JSON/Zod schemas, math & tax reconciliation, dedup, vendor memory |
+| Output | MongoDB storage, stats, item search | HMAC webhooks, Google Sheets, Drive/S3, NetSuite/QuickBooks, XLSX/CSV |
+| Stack | NestJS 10, TypeORM, JWT/Passport, OpenAI | + BullMQ/Redis, Sharp/OpenCV, OAuth vault, billing |
+
+## Target architecture
+
+```text
+SourceAdapter (WhatsApp / Email / REST / ZIP)  ->  ExtractionPipeline  ->  SinkAdapter fan-out (on document.confirmed)
+```
+
+Roadmap: **Wave 1** core engine (`wi-01`..`wi-13`: OAuth vault, plugin architecture, dynamic schemas, math reconciliation, vendor memory, dedup, batch splitter, sync/async API, signed webhooks, strip stitcher, hybrid PDF, vector vendor recovery, eval harness) -> **Wave 2** channels, sinks, billing & launch -> **Wave 3** MCP server, Xero/Odoo, folder watchers. Details in the brief.
+
+Existing modules map to the target: `tickets` -> documents, `items` -> line items, `open-ai` -> extractor, `fetch-html`/`html-to-markdown` -> legacy `SourceAdapter`.
+
+---
+
+## Current implementation (legacy Ticket Scanner API)
+
+The sections below document what runs today. Endpoints under `/tickets` will be superseded by `POST /v1/extract`.
+
 # Ticket Scanner - Backend
 
 Este es el backend para la aplicación Ticket Scanner. Provee una API REST desarrollada con [NestJS](https://nestjs.com/).
